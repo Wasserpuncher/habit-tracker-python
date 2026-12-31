@@ -5,6 +5,8 @@ Ensures all functionality works correctly without errors.
 """
 
 import unittest
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 import sys
 from pathlib import Path
 from datetime import datetime, timedelta
@@ -17,32 +19,24 @@ class TestHabitTracker(unittest.TestCase):
     """Comprehensive test suite for HabitTracker."""
 
     def setUp(self) -> None:
-        """Set up test fixtures."""
-        # Clean up any existing data
-        self._cleanup_data()
-        # Verify file is deleted
-        data_file = Path.home() / ".habit_tracker_data.json"
-        if data_file.exists():
-            # File was recreated or not deleted properly, delete again
-            try:
-                data_file.unlink()
-            except:
-                pass
-        # Create a fresh tracker
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        data = patch.object(HabitTracker, "DATA_FILE", Path(directory.name) / "habits.json")
+        data.start()
+        self.addCleanup(data.stop)
         self.tracker = HabitTracker()
 
-    def tearDown(self) -> None:
-        """Clean up after tests."""
-        self._cleanup_data()
+    def test_weekly_stats_count_each_calendar_week_once(self) -> None:
+        self.tracker.add_habit("Reading", "weekly")
+        today = datetime.now().date()
+        monday = today - timedelta(days=today.weekday())
+        for days in (7, 1, 0):
+            self.tracker.complete_habit("Reading", (monday - timedelta(days=days)).isoformat())
 
-    @staticmethod
-    def _cleanup_data() -> None:
-        """Delete the data file."""
-        data_file = Path.home() / ".habit_tracker_data.json"
-        try:
-            data_file.unlink(missing_ok=True)
-        except:
-            pass
+        stats = self.tracker.get_habit_stats("Reading")
+        self.assertEqual(stats["completion_rate"], 100.0)
+        self.assertEqual(stats["current_streak"], 2)
+        self.assertEqual(stats["longest_streak"], 2)
 
     # ===== BASIC OPERATIONS =====
 

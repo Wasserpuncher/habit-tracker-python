@@ -9,6 +9,7 @@ import json
 import os
 import sys
 import copy
+from tempfile import NamedTemporaryFile
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -60,16 +61,22 @@ class HabitTracker:
 
     def _save_data(self) -> None:
         """Save data to file."""
+        temporary = None
         try:
             self.DATA_FILE.parent.mkdir(parents=True, exist_ok=True)
-            with open(self.DATA_FILE, 'w', encoding='utf-8') as f:
+            with NamedTemporaryFile('w', dir=self.DATA_FILE.parent, encoding='utf-8', delete=False) as f:
+                temporary = Path(f.name)
                 json.dump(self.data, f, indent=2, ensure_ascii=False)
+            os.replace(temporary, self.DATA_FILE)
         except IOError as e:
             raise RuntimeError(f"Failed to save data: {e}")
+        finally:
+            if temporary is not None and temporary.exists():
+                temporary.unlink()
 
     def add_habit(self, name: str, frequency: str = "daily") -> None:
         """Add a new habit."""
-        if not name or not isinstance(name, str):
+        if not isinstance(name, str) or not name.strip():
             raise ValueError("Habit name must be a non-empty string")
         if frequency not in ["daily", "weekly"]:
             raise ValueError("Frequency must be 'daily' or 'weekly'")
@@ -86,7 +93,7 @@ class HabitTracker:
 
     def add_todo(self, title: str, priority: str = "medium") -> None:
         """Add a new todo."""
-        if not title or not isinstance(title, str):
+        if not isinstance(title, str) or not title.strip():
             raise ValueError("Todo title must be a non-empty string")
         if priority not in ["low", "medium", "high"]:
             raise ValueError("Priority must be 'low', 'medium', or 'high'")
@@ -144,17 +151,31 @@ class HabitTracker:
             raise ValueError(f"Habit '{habit_name}' not found")
 
         completions = habit["completions"]
-        created = datetime.fromisoformat(habit["created"])
-        days_since_created = (datetime.now() - created).days + 1
+        created = datetime.fromisoformat(habit["created"]).date()
+        today = datetime.now().date()
+        days_since_created = (today - created).days + 1
+        weekly = habit["frequency"] == "weekly"
+        step = 7 if weekly else 1
+
+        # Weeks start on Monday and include the current week. A backdated
+        # completion can extend the history, but a period counts only once.
+        def period(day):
+            return day - timedelta(days=day.weekday()) if weekly else day
+
+        dates = (datetime.strptime(d, "%Y-%m-%d").date() for d in completions)
+        periods = {period(day) for day in dates if day <= today}
+        first = min(periods | {period(created), period(today)})
+        elapsed = (period(today) - first).days // step + 1
+        starts = [day.isoformat() for day in periods]
 
         return {
             "name": habit["name"],
             "frequency": habit["frequency"],
             "total_completions": len(completions),
             "days_since_created": days_since_created,
-            "completion_rate": round(len(completions) / days_since_created * 100, 1),
-            "longest_streak": self._calculate_streak(completions),
-            "current_streak": self._calculate_current_streak(completions)
+            "completion_rate": round(len(periods) / elapsed * 100, 1),
+            "longest_streak": self._calculate_streak(starts, step),
+            "current_streak": self._calculate_current_streak(starts, step)
         }
 
     def get_summary(self) -> Dict:
@@ -207,7 +228,7 @@ class HabitTracker:
         return max(all_ids) + 1 if all_ids else 1
 
     @staticmethod
-    def _calculate_streak(completions: List[str]) -> int:
+    def _calculate_streak(completions: List[str], step: int = 1) -> int:
         """Calculate the longest consecutive streak."""
         if not completions:
             return 0
@@ -217,7 +238,7 @@ class HabitTracker:
         current_streak = 1
 
         for i in range(1, len(sorted_dates)):
-            if (sorted_dates[i] - sorted_dates[i - 1]).days == 1:
+            if (sorted_dates[i] - sorted_dates[i - 1]).days == step:
                 current_streak += 1
                 max_streak = max(max_streak, current_streak)
             else:
@@ -226,17 +247,19 @@ class HabitTracker:
         return max_streak
 
     @staticmethod
-    def _calculate_current_streak(completions: List[str]) -> int:
+    def _calculate_current_streak(completions: List[str], step: int = 1) -> int:
         """Calculate the current streak (from today backwards)."""
         if not completions:
             return 0
 
         sorted_dates = sorted([datetime.strptime(d, "%Y-%m-%d") for d in completions], reverse=True)
         today = datetime.now().date()
+        if step == 7:
+            today -= timedelta(days=today.weekday())
 
         streak = 0
         for i, date_obj in enumerate(sorted_dates):
-            expected_date = today - timedelta(days=i)
+            expected_date = today - timedelta(days=i * step)
             if date_obj.date() == expected_date:
                 streak += 1
             else:
@@ -352,8 +375,9 @@ def main() -> int:
             print(f"  Days since created: {stats['days_since_created']}")
             print(f"  Total completions: {stats['total_completions']}")
             print(f"  Completion rate: {stats['completion_rate']}%")
-            print(f"  Longest streak: {stats['longest_streak']} days")
-            print(f"  Current streak: {stats['current_streak']} days")
+            unit = "weeks" if stats["frequency"] == "weekly" else "days"
+            print(f"  Longest streak: {stats['longest_streak']} {unit}")
+            print(f"  Current streak: {stats['current_streak']} {unit}")
 
         elif command == "summary":
             summary = tracker.get_summary()
